@@ -15,7 +15,7 @@ from dataset.sft_data import (
 
 
 class SftJsonlDataset(Dataset):
-    def __init__(self, data_dir, tokenizer, *, tokens, seq_length, seed):
+    def __init__(self, data_dir, tokenizer, *, tokens, seq_length, seed, self_only=False):
         self.data_dir = Path(data_dir).resolve()
         self.tokenizer = tokenizer
         self.template = assistant_mask_template(tokenizer.get_chat_template())
@@ -26,20 +26,23 @@ class SftJsonlDataset(Dataset):
         self._pid = os.getpid()
 
         self.sources, self.groups, self.identity, stats = prepare_sft_sources(
-            self.data_dir, self.tokenizer, self.template, tokens, seq_length, seed,
+            self.data_dir, self.tokenizer, self.template, tokens, seq_length, seed, self_only=self_only,
         )
         rows = []
-        exhausted = select_sft_rows(
-            self.sources, self.groups, self.tokenizer, self.template, seq_length, seed, stats,
-            write=lambda source, offset, _item: rows.append((source, offset)),
-        )
+        exhausted = {}
+        if self.sources:
+            exhausted = select_sft_rows(
+                self.sources, self.groups, self.tokenizer, self.template, seq_length, seed, stats,
+                write=lambda source, offset, _item: rows.append((source, offset)),
+            )
         identity_count = len(self.identity)
         positions = (2 * np.arange(identity_count) + 1) * len(rows) // (2 * identity_count)
         positions += np.arange(identity_count)
         self.offsets = np.empty((len(rows) + identity_count, 2), dtype=np.int64)
         is_corpus = np.ones(len(self.offsets), dtype=bool)
         is_corpus[positions] = False
-        self.offsets[is_corpus] = rows
+        if rows:
+            self.offsets[is_corpus] = rows
         self.offsets[positions, 0] = -1
         self.offsets[positions, 1] = np.arange(identity_count)
         for item in self.identity:

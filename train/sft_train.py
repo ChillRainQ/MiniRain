@@ -25,6 +25,7 @@ def parse_args():
     parser.add_argument("--model-config", type=Path, help="Override the base model JSON")
     parser.add_argument("--data-dir", type=Path, help="Compiled BIN directory or, with --raw-jsonl, the JSONL root")
     parser.add_argument("--raw-jsonl", action="store_true", help="Read 2605, 2609 and self JSONL directly")
+    parser.add_argument("--self-only", action="store_true", help="With --raw-jsonl, train only on self/identity.jsonl")
     parser.add_argument("--tokenizer", type=Path, default=ROOT / "minirain_tokenizer", help="Tokenizer for raw JSONL")
     parser.add_argument("--seq-length", type=int, default=1024, help="Fixed sequence length for raw JSONL (default 1024)")
     parser.add_argument("--tokens", type=token_budget, default=5_000_000_000,
@@ -60,6 +61,8 @@ def parse_args():
     parser.add_argument("--resume", action="store_true", help="Resume from output-dir/sft/latest.pt")
     parser.add_argument("--dry-run", action="store_true", help="Validate SFT data and model on CPU")
     args = parser.parse_args()
+    if args.self_only and not args.raw_jsonl:
+        parser.error("--self-only requires --raw-jsonl")
     if args.data_dir is None:
         args.data_dir = ROOT / "data/sft"
         if not args.raw_jsonl:
@@ -222,7 +225,8 @@ def run(args):
         from dataset.sft_jsonl import SftJsonlDataset
 
         tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, use_fast=True, local_files_only=True)
-        source = SftJsonlDataset(args.data_dir, tokenizer, tokens=args.tokens, seq_length=args.seq_length, seed=args.seed)
+        source = SftJsonlDataset(args.data_dir, tokenizer, tokens=args.tokens, seq_length=args.seq_length,
+                                seed=args.seed, self_only=args.self_only)
     else:
         source = SftBinDataset(args.data_dir)
 

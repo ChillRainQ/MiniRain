@@ -119,9 +119,7 @@ def record_sft_row(stats, item):
     stats["max_input_length"] = max(stats["max_input_length"], len(ids))
 
 
-def prepare_sft_sources(data_dir, tokenizer, template, tokens, seq_length, seed):
-    if seq_length < 2 or not tokenizer.is_fast or tokenizer.pad_token_id is None:
-        raise ValueError("Requires sequence length >= 2 and a fast tokenizer with PAD")
+def discover_sft_sources(data_dir):
     folders = {"no_think": data_dir / "2605/no_think", "think": data_dir / "2605/think"}
     sources_by_group = {group: sorted(folder.rglob("*.jsonl")) for group, folder in folders.items()}
     agent_dir = data_dir / "2609"
@@ -134,7 +132,13 @@ def prepare_sft_sources(data_dir, tokenizer, template, tokens, seq_length, seed)
         raise FileNotFoundError(f"Missing JSONL sources for {', '.join(missing)} under {data_dir}")
     sources = [path for paths in sources_by_group.values() for path in paths]
     source_groups = [group for group, paths in sources_by_group.items() for _ in paths]
+    return sources, source_groups
 
+
+def prepare_sft_sources(data_dir, tokenizer, template, tokens, seq_length, seed, *, self_only=False):
+    if seq_length < 2 or not tokenizer.is_fast or tokenizer.pad_token_id is None:
+        raise ValueError("Requires sequence length >= 2 and a fast tokenizer with PAD")
+    sources, source_groups = ([], []) if self_only else discover_sft_sources(data_dir)
     identity_path = data_dir / "self/identity.jsonl"
     identity_lines = [line for line in identity_path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
     random.Random(seed).shuffle(identity_lines)
@@ -143,10 +147,15 @@ def prepare_sft_sources(data_dir, tokenizer, template, tokens, seq_length, seed)
         raise ValueError("All self rows must contain a valid response and fit --seq-length. Run download_sft.py --state self.")
     identity = [item for item, _ in identity]
     self_tokens = sum(item[2] for item in identity)
-    quotas = {group: tokens * percent // 100 for group, percent in MIX.items()}
-    quotas["no_think"] += tokens - sum(quotas.values()) - self_tokens
-    if min(quotas.values()) <= 0:
-        raise ValueError(f"--tokens is too small to fit {self_tokens:,} identity tokens plus the requested mix")
+    quotas = {}
+    if self_only:
+        if tokens < self_tokens:
+            raise ValueError(f"--tokens must fit all {self_tokens:,} self tokens")
+    else:
+        quotas = {group: tokens * percent // 100 for group, percent in MIX.items()}
+        quotas["no_think"] += tokens - sum(quotas.values()) - self_tokens
+        if min(quotas.values()) <= 0:
+            raise ValueError(f"--tokens is too small to fit {self_tokens:,} identity tokens plus the requested mix")
     quotas["self"] = self_tokens
     stats = {group: dict(rows=0, input_tokens=0, supervised_tokens=0, target_tokens=cap,
                          truncated_rows=0, rows_over_8k=0, max_input_length=0, skipped={})
