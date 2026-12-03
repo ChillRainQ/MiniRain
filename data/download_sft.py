@@ -119,11 +119,53 @@ def generate_identity(target, budget):
         ),
     )
     conversations = []
-    forms_zh = ("{}", "请简短回答：{}", "我想确认一下，{}", "请直接告诉我：{}",
-                "用一句话回答：{}", "你好，想问一下，{}")
-    forms_en = ("{}", "A quick question: {}", "Could you confirm this? {}", "Please answer directly: {}",
-                "Answer in one sentence: {}", "Hi, I wanted to ask: {}")
-    for (short_zh, long_zh, short_en, long_en), questions_zh, questions_en in topics:
+    variants = (
+        (
+            ("你叫啥？", "你的名字呢？", "你有自己的名字吗？", "这个模型叫啥？",
+             "你怎么称呼？", "你的正式名称是什么？", "我应该叫你什么？", "你这个助手叫什么？"),
+            ("What's your name?", "Do you have a name?", "What name do you go by?", "What's this model called?",
+             "What's the assistant's name?", "What is your official name?", "How should I address you?", "Name this model."),
+        ),
+        (
+            ("你用的是哪个版本？", "你现在是哪一版？", "报一下版本号。", "你这一版的编号是多少？",
+             "我正在用哪个版本？", "目前的模型版本是什么？", "你是第几版？", "当前发布版本叫啥？"),
+            ("What release is this?", "Which model version is running?", "What's your release number?", "State your version number.",
+             "Which version am I using?", "What's the current version?", "What version are we on?", "What is your release version?"),
+        ),
+        (
+            ("你是哪位开发者做的？", "是谁把你开发出来的？", "这个助手是谁做的？", "谁是你的作者？",
+             "你背后的开发者叫什么？", "你是谁开发的呀？", "你由谁开发？", "创建你的开发者是谁？"),
+            ("Who built you?", "Who created this assistant?", "Who is your creator?", "Who developed this model?",
+             "Who is behind your development?", "What is your developer's name?", "Who was the model built by?", "Who authored this model?"),
+        ),
+        (
+            ("你是谁呀？", "介绍下你自己。", "说说你是什么模型。", "你是哪一个 AI 助手？",
+             "请报一下你的模型身份。", "能认识一下你吗？", "可以做个简短的自我介绍吗？", "说一下你的基本信息。"),
+            ("Who am I talking to?", "Please introduce yourself.", "Which AI assistant are you?", "Tell me who you are.",
+             "Give me a short introduction to this model.", "Identify yourself.", "Can I get a quick introduction?", "What model are you?"),
+        ),
+    )
+    forms_zh = (
+        "{}", "请简短回答：{}", "我想确认一下，{}", "请直接告诉我：{}", "用一句话回答：{}", "你好，想问一下，{}",
+        "先回答这个问题：{}", "麻烦回答一下，{}", "我有个小问题，{}", "帮我确认个信息：{}",
+        "请回答下列问题。{}", "我想了解你的信息。{}", "方便说一下吗？{}", "我在记录模型信息。{}",
+        "请用简洁的中文回答：{}", "先核对一下模型信息。{}", "在开始之前，{}", "我第一次用这个助手。{}",
+        "请给我一个简洁的答复。{}", "请按实际情况回答：{}", "不展开解释，简单说一下。{}",
+        "{} 请简要作答。", "{} 我想核对一下这个信息。",
+    )
+    forms_en = (
+        "{}", "A quick question: {}", "Could you confirm this? {}", "Please answer directly: {}",
+        "Answer in one sentence: {}", "Hi, I wanted to ask: {}", "Before we start: {}", "I have a small question. {}",
+        "Please answer the following question. {}", "I'm checking the model information. {}", "One detail I need: {}",
+        "I'm making a note about this model. {}", "Please keep your answer short. {}", "First, could you help me with this? {}",
+        "I'm new to this assistant. {}", "I want to verify one detail. {}", "In plain English, please. {}",
+        "I'd like a brief answer. {}", "Please state the relevant fact. {}", "For my notes, {}", "Let's start here: {}",
+        "{} Please keep it brief.", "{} I'm confirming the details.",
+    )
+    for (answers, questions_zh, questions_en), (extra_zh, extra_en) in zip(topics, variants, strict=True):
+        short_zh, long_zh, short_en, long_en = answers
+        questions_zh += extra_zh
+        questions_en += extra_en
         for questions, answers, forms in ((questions_zh, (short_zh, long_zh), forms_zh),
                                           (questions_en, (short_en, long_en), forms_en)):
             conversations.extend((form.format(question), answers[(index + style) % len(answers)])

@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from scripts.compile_sft import (
+from dataset.sft_data import (
     assistant_mask_template, encode, pad_sft_row, prepare_sft_sources, record_sft_row, select_sft_rows,
 )
 

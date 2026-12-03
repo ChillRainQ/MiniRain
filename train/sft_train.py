@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 
 def parse_args():
-    from scripts.compile_sft import token_budget
+    from dataset.sft_data import token_budget
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ckpt", type=Path, help="Base weights or pretraining experiment")

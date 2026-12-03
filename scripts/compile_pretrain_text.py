@@ -6,24 +6,23 @@ discarding tails. Each record has BOS/EOS; padding is not stored.
 """
 from array import array
 import argparse
-from bisect import bisect_right
-from collections import OrderedDict
 from contextlib import closing
 from datetime import datetime, timezone
 import json
 import hashlib
-import mmap
 import os
 from pathlib import Path
 import sys
 import time
 
-import numpy as np
-
 os.environ.setdefault('TOKENIZERS_PARALLELISM', 'true')
 from transformers import AutoTokenizer
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from dataset.jsonl_rows import shuffled_rows
+
 DEFAULT_DATA_DIR = ROOT / 'data/ultradata'
 DEFAULT_TOKENIZER = ROOT / 'minirain_tokenizer'
 DEFAULT_OUTPUT_DIR = ROOT / 'data/pretrain_all'
@@ -45,42 +44,6 @@ def discover_sources(data_dir):
     if not sources:
         raise FileNotFoundError(f'No JSONL files under {data_dir}')
     return sources
-
-
-def shuffled_rows(sources, seed):
-    """Shuffle byte offsets globally, keeping corpus text on disk."""
-    offsets = array('Q')
-    starts = []
-    end = 0
-    for index, source in enumerate(sources, 1):
-        print(f'[Index {index}/{len(sources)}] {source}', flush=True)
-        starts.append(end)
-        with source.open('rb') as handle:
-            for line in handle:
-                offsets.append(end)
-                end += len(line)
-
-    np.random.Generator(np.random.PCG64(seed)).shuffle(np.frombuffer(offsets, dtype='<u8'))
-    mappings = OrderedDict()
-    try:
-        for position in offsets:
-            index = bisect_right(starts, position) - 1
-            offset = position - starts[index]
-            mapping = mappings.pop(index, None)
-            if mapping is None:
-                if len(mappings) == 32:
-                    mappings.popitem(last=False)[1].close()
-                with sources[index].open('rb') as handle:
-                    limit = starts[index + 1] if index + 1 < len(starts) else end
-                    if os.fstat(handle.fileno()).st_size != limit - starts[index]:
-                        raise ValueError(f'Source size changed during compilation: {sources[index]}')
-                    mapping = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
-            mappings[index] = mapping
-            mapping.seek(offset)
-            yield index, offset, mapping.readline()
-    finally:
-        for mapping in mappings.values():
-            mapping.close()
 
 
 class BinWriter:
