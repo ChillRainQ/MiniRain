@@ -9,6 +9,7 @@ config，裸权重从阶段目录或实验根目录的 model_config.json 还原�
     python cli/eval.py --ckpt pretrain_text_004 --device cuda:1 --prompt "机器学习是"
     python cli/eval.py --ckpt exp/pretrain_text_004/pretrain/latest.pt
     python cli/eval.py --ckpt exp/rainpocket_v1_sft --prompt "你是谁？"
+    python cli/eval.py --ckpt exp/rainpocket_v1_sft --auto-test --temperature 0
     python cli/eval.py --ckpt pretrain_text_004 --interactive 1
     python cli/eval.py --ckpt pretrain_text_004 --use_cache 0
     python cli/eval.py --ckpt pretrain_text_004 --hf_generate 0
@@ -203,19 +204,73 @@ def tokenize_chat_prefix(tokenizer, prompt_text):
     return inputs
 
 
+def encode_chat(args, tokenizer, messages):
+    prompt_text = tokenizer.apply_chat_template(
+        messages, add_generation_prompt=True, open_thinking=args.open_thinking, tokenize=False,
+    )
+    inputs = tokenize_chat_prefix(tokenizer, prompt_text)
+    length = inputs['input_ids'].shape[1]
+    if length > args.max_prompt_tokens:
+        raise ValueError(f'套用聊天模板后有 {length} 个 token，超过 --max_prompt_tokens={args.max_prompt_tokens}')
+    return inputs.to(args.device)
+
+
 def encode_prompt(args, tokenizer, prompt):
     if args.mode == 'sft':
-        prompt_text = tokenizer.apply_chat_template(
-            [{'role': 'user', 'content': prompt}], add_generation_prompt=True,
-            open_thinking=args.open_thinking, tokenize=False,
-        )
-        inputs = tokenize_chat_prefix(tokenizer, prompt_text)
-        length = inputs['input_ids'].shape[1]
-        if length > args.max_prompt_tokens:
-            raise ValueError(f'套用聊天模板后有 {length} 个 token，超过 --max_prompt_tokens={args.max_prompt_tokens}')
-        return inputs.to(args.device)
+        return encode_chat(args, tokenizer, [{'role': 'user', 'content': prompt}])
     return tokenizer(tokenizer.bos_token + prompt, return_tensors='pt',
                      truncation=True, max_length=args.max_prompt_tokens).to(args.device)
+
+
+def check_test_answer(answer, turn):
+    if not any(key in turn for key in ('equals', 'contains', 'excludes')):
+        return None
+    answer = answer.strip()
+    return (bool(answer) and answer == turn.get('equals', answer)
+            and all(text in answer for text in turn.get('contains', []))
+            and all(text not in answer for text in turn.get('excludes', [])))
+
+
+def run_auto_test(args, model, tokenizer, checkpoint):
+    cases = json.loads(Path(__file__).with_name('eval_cases.json').read_text(encoding='utf-8'))
+    report = dict(checkpoint=str(checkpoint), seed=args.seed, temperature=args.temperature,
+                  top_p=args.top_p, top_k=args.top_k, max_new_tokens=args.max_new_tokens,
+                  open_thinking=args.open_thinking, cases=[])
+    passed = checked = 0
+    for case in cases:
+        messages = [{'role': 'system', 'content': case['system']}] if 'system' in case else []
+        turns = []
+        print(f"\n[Test] {case['name']} ({len(case['turns'])} 轮)", flush=True)
+        for turn in case['turns']:
+            prompt = turn['prompt']
+            messages.append({'role': 'user', 'content': prompt})
+            setup_seed(args.seed)
+            inputs = encode_chat(args, tokenizer, messages)
+            generated = generate_ids(args, model, inputs['input_ids'], inputs['attention_mask'],
+                                     None, tokenizer.eos_token_id)
+            tokens = generated[0, inputs['input_ids'].shape[1]:]
+            answer = tokenizer.decode(tokens, skip_special_tokens=True)
+            assistant = {'role': 'assistant', 'content': answer}
+            if args.open_thinking:
+                reasoning, separator, final = answer.partition('</think>')
+                if separator:
+                    assistant.update(content=final.lstrip(), reasoning_content=reasoning)
+            messages.append(assistant)
+            result = check_test_answer(assistant['content'], turn)
+            checked += result is not None
+            passed += result is True
+            turns.append(dict(turn, answer=answer, passed=result, generated_tokens=tokens.numel(),
+                              stopped_on_eos=bool(tokens.numel() and tokens[-1].item() == tokenizer.eos_token_id)))
+            verdict = {True: '通过', False: '未通过', None: '人工查看'}[result]
+            print(f"[User] {prompt}\n[MiniRain] {answer}\n[结果] {verdict}", flush=True)
+        report['cases'].append(dict(case, turns=turns))
+    report.update(passed=passed, checked=checked)
+    print(f'\n[Test] 规则检查通过 {passed}/{checked}，开放题见对话记录。')
+    if args.test_output:
+        output = args.test_output
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        print(f'[Test] 报告已保存到 {output}')
 
 
 def run(args, model, tokenizer):
@@ -270,6 +325,8 @@ if __name__ == '__main__':
                         help="自动识别权重阶段，或手动选择续写和聊天模式")
     parser.add_argument('--open-thinking', action='store_true', help="SFT 聊天时让模型生成思考过程")
     parser.add_argument('--interactive', default=0, type=int, choices=[0, 1], help="交互式输入（1=开）")
+    parser.add_argument('--auto-test', action='store_true', help="自动运行内置的单轮和多轮 SFT 对话测试")
+    parser.add_argument('--test-output', type=Path, help="保存 --auto-test 的对话和规则检查结果为 JSON")
     parser.add_argument('--max_prompt_tokens', default=4096, type=int, help="prompt 截断长度")
     parser.add_argument('--max_new_tokens', default=256, type=int,
                         help="最大生成长度；prompt 与生成长度之和须在模型上下文范围内")
@@ -294,6 +351,10 @@ if __name__ == '__main__':
                         help="给定期望文本，打印其 loss/perplexity 验证权重是否学到位"
                              "（建议 ≥100 字：短文本被 BOS 后的首个预测摊薄不了，PPL 会偏高）")
     args = parser.parse_args()
+    if args.auto_test and (args.prompt or args.interactive):
+        parser.error('--auto-test 和 --prompt、--interactive 1 只能选一种')
+    if args.test_output and not args.auto_test:
+        parser.error('--test-output 需要 --auto-test')
 
     device = torch.device(args.device)
     dtype = dict(bf16=torch.bfloat16, fp16=torch.float16, fp32=torch.float32)[args.dtype] if device.type == 'cuda' else torch.float32
@@ -308,6 +369,8 @@ if __name__ == '__main__':
     config_dict, state, stage = read_checkpoint_with_stage(ckpt_path, args.config)
     if args.mode == 'auto':
         args.mode = 'sft' if stage == 'sft' else 'base'
+    if args.auto_test and args.mode != 'sft':
+        parser.error('--auto-test 需要聊天模式；可用 --mode sft 显式启用')
     model = build_model(config_dict, state, device, dtype)
     del state
     print(f'[Model] type={model.config.type} hidden={model.config.hidden_size} '
@@ -319,4 +382,7 @@ if __name__ == '__main__':
         loss, tokens = text_loss(model, tokenizer, args.ppl_text, device, args.max_prompt_tokens)
         mean_loss = loss / tokens
         print(f'[PPL] tokens={tokens} loss={mean_loss:.4f} ppl={math.exp(mean_loss):.2f}')
-    run(args, model, tokenizer)
+    if args.auto_test:
+        run_auto_test(args, model, tokenizer, ckpt_path)
+    else:
+        run(args, model, tokenizer)
