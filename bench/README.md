@@ -1,5 +1,18 @@
 # MiniRain 预训练评估
 
+## SFT 指令遵循评估
+
+`bench/lm_eval_sft.py` 默认跑 IFEval，使用 RainPocket 聊天模板和贪心解码。可以一次传入多份权重，统一保存分数与逐题输出。先跑 20 题确认流程，完整评分时去掉 `--limit`。
+
+```bash
+uv run --extra chid --with langdetect --with immutabledict --with 'nltk>=3.9' \
+  bench/lm_eval_sft.py --device cuda:2 --limit 20 \
+  --ckpt exp/rainpocket_v1_sft_5b_self10k_lr5e6/sft/final_weights.pth \
+  --output outputs/evaluation/rainpocket_sft_ifeval.json --log-samples
+```
+
+`--open-thinking` 让模型生成思考块，评分时只保留结束标记之后的回答。`--tasks` 可选择其他已注册任务，`--include-path` 可加载本地任务定义。IFEval 是英文评测，中文和身份专项需要单独的任务集。
+
 ## lm-eval 内置任务
 
 通用入口直接加载 MiniRain `.pt` 或最终权重，也可传实验目录。对比中文故事续写判断和两项基础能力任务：

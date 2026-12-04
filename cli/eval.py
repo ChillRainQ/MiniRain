@@ -189,22 +189,27 @@ def generate_ids(args, model, input_ids, attention_mask, streamer, eos_token_id)
     return model.generate(**kwargs)
 
 
+def tokenize_chat_prefix(tokenizer, prompt_text):
+    # Trailing whitespace can tokenize differently when it ends the input.
+    # Tokenize before a non-whitespace character, then discard that character's tokens.
+    inputs = tokenizer(prompt_text + 'a', add_special_tokens=False,
+                       return_offsets_mapping=True, return_tensors='pt')
+    offsets = inputs.pop('offset_mapping')[0]
+    if ((offsets[:, 0] < len(prompt_text)) & (offsets[:, 1] > len(prompt_text))).any():
+        raise ValueError('分词器无法在聊天前缀末尾对齐 token')
+    keep = offsets[:, 1] <= len(prompt_text)
+    for name in inputs:
+        inputs[name] = inputs[name][:, keep]
+    return inputs
+
+
 def encode_prompt(args, tokenizer, prompt):
     if args.mode == 'sft':
         prompt_text = tokenizer.apply_chat_template(
             [{'role': 'user', 'content': prompt}], add_generation_prompt=True,
             open_thinking=args.open_thinking, tokenize=False,
         )
-        # Trailing whitespace can tokenize differently when it ends the input.
-        # Tokenize before a non-whitespace character, then discard that character's tokens.
-        inputs = tokenizer(prompt_text + 'a', add_special_tokens=False,
-                           return_offsets_mapping=True, return_tensors='pt')
-        offsets = inputs.pop('offset_mapping')[0]
-        if ((offsets[:, 0] < len(prompt_text)) & (offsets[:, 1] > len(prompt_text))).any():
-            raise ValueError('分词器无法在聊天前缀末尾对齐 token')
-        keep = offsets[:, 1] <= len(prompt_text)
-        for name in inputs:
-            inputs[name] = inputs[name][:, keep]
+        inputs = tokenize_chat_prefix(tokenizer, prompt_text)
         length = inputs['input_ids'].shape[1]
         if length > args.max_prompt_tokens:
             raise ValueError(f'套用聊天模板后有 {length} 个 token，超过 --max_prompt_tokens={args.max_prompt_tokens}')
