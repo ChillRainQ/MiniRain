@@ -28,8 +28,8 @@ def parse_args():
     parser.add_argument("--self-only", action="store_true", help="With --raw-jsonl, train only on self/identity.jsonl")
     parser.add_argument("--tokenizer", type=Path, default=ROOT / "minirain_tokenizer", help="Tokenizer for raw JSONL")
     parser.add_argument("--seq-length", type=int, default=1024, help="Fixed sequence length for raw JSONL (default 1024)")
-    parser.add_argument("--tokens", type=token_budget, default=5_000_000_000,
-                        help="Supervised token cap for raw JSONL (default 5B)")
+    parser.add_argument("--tokens", type=token_budget,
+                        help="Optional supervised token cap for raw JSONL (default: all usable rows)")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "exp/rainpocket_v1_sft")
     parser.add_argument("--gpu", type=int, default=0, help="Physical CUDA device index")
     parser.add_argument("--batch-size", type=int, help="Microbatch size (raw JSONL: 8; BIN: 4)")

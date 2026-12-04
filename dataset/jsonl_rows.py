@@ -9,6 +9,17 @@ import os
 import numpy as np
 
 
+def sequential_rows(sources):
+    """Read each source in order and retain the byte offset of each row."""
+    for index, source in enumerate(sources):
+        print(f'[Index {index + 1}/{len(sources)}] {source}', flush=True)
+        offset = 0
+        with source.open('rb') as handle:
+            for raw in handle:
+                yield index, offset, raw
+                offset += len(raw)
+
+
 def shuffled_rows(sources, seed):
     """Shuffle byte offsets globally, keeping corpus text on disk."""
     offsets = array('Q')

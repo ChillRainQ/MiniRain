@@ -8,7 +8,7 @@ import random
 
 import numpy as np
 
-from dataset.jsonl_rows import shuffled_rows
+from dataset.jsonl_rows import sequential_rows, shuffled_rows
 
 
 MIX = {"no_think": 60, "think": 25, "agent": 15}
@@ -51,7 +51,7 @@ def assistant_mask_template(template):
     return prefix + assistant_start + assistant + tool_start + suffix
 
 
-def encode(row, tokenizer, template, group, seq_length):
+def encode(row, tokenizer, template, group, seq_length, *, filter_agent=True):
     if not isinstance(row, dict) or not isinstance(row.get("messages"), list):
         return None, "invalid"
     messages = []
@@ -84,8 +84,10 @@ def encode(row, tokenizer, template, group, seq_length):
     tools = row.get("tools") or None
     if tools is not None and (not isinstance(tools, list) or any(not isinstance(tool, dict) for tool in tools)):
         return None, "invalid"
-    if group == "agent" and (not tools or tool_calls > MAX_AGENT_CALLS or not messages[-1]["content"].strip()
-                             or (tool_calls and not any(m["role"] == "tool" for m in messages))):
+    if filter_agent and group == "agent" and (
+        not tools or tool_calls > MAX_AGENT_CALLS or not messages[-1]["content"].strip()
+        or (tool_calls and not any(m["role"] == "tool" for m in messages))
+    ):
         return None, "agent_filter"
     encoded = tokenizer.apply_chat_template(messages, tools=tools, chat_template=template,
                                             return_dict=True, tokenize=True,
@@ -119,16 +121,19 @@ def record_sft_row(stats, item):
     stats["max_input_length"] = max(stats["max_input_length"], len(ids))
 
 
-def discover_sft_sources(data_dir):
+def discover_sft_sources(data_dir, *, capped=True):
     folders = {"no_think": data_dir / "2605/no_think", "think": data_dir / "2605/think"}
     sources_by_group = {group: sorted(folder.rglob("*.jsonl")) for group, folder in folders.items()}
     agent_dir = data_dir / "2609"
-    sources_by_group["agent"] = sorted({
-        path for source in AGENT_SOURCES
-        for path in (*agent_dir.glob(f"{source}*.jsonl"), *(agent_dir / source).rglob("*.jsonl"))
-    })
+    if capped:
+        sources_by_group["agent"] = sorted({
+            path for source in AGENT_SOURCES
+            for path in (*agent_dir.glob(f"{source}*.jsonl"), *(agent_dir / source).rglob("*.jsonl"))
+        })
+    else:
+        sources_by_group["agent"] = sorted(agent_dir.rglob("*.jsonl"))
     missing = [group for group, paths in sources_by_group.items() if not paths]
-    if missing:
+    if (capped and missing) or len(missing) == len(sources_by_group):
         raise FileNotFoundError(f"Missing JSONL sources for {', '.join(missing)} under {data_dir}")
     sources = [path for paths in sources_by_group.values() for path in paths]
     source_groups = [group for group, paths in sources_by_group.items() for _ in paths]
@@ -138,7 +143,7 @@ def discover_sft_sources(data_dir):
 def prepare_sft_sources(data_dir, tokenizer, template, tokens, seq_length, seed, *, self_only=False):
     if seq_length < 2 or not tokenizer.is_fast or tokenizer.pad_token_id is None:
         raise ValueError("Requires sequence length >= 2 and a fast tokenizer with PAD")
-    sources, source_groups = ([], []) if self_only else discover_sft_sources(data_dir)
+    sources, source_groups = ([], []) if self_only else discover_sft_sources(data_dir, capped=tokens is not None)
     identity_path = data_dir / "self/identity.jsonl"
     identity_lines = [line for line in identity_path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
     random.Random(seed).shuffle(identity_lines)
@@ -149,8 +154,10 @@ def prepare_sft_sources(data_dir, tokenizer, template, tokens, seq_length, seed,
     self_tokens = sum(item[2] for item in identity)
     quotas = {}
     if self_only:
-        if tokens < self_tokens:
+        if tokens is not None and tokens < self_tokens:
             raise ValueError(f"--tokens must fit all {self_tokens:,} self tokens")
+    elif tokens is None:
+        quotas = dict.fromkeys(MIX)
     else:
         quotas = {group: tokens * percent // 100 for group, percent in MIX.items()}
         quotas["no_think"] += tokens - sum(quotas.values()) - self_tokens
@@ -165,40 +172,48 @@ def prepare_sft_sources(data_dir, tokenizer, template, tokens, seq_length, seed,
 
 
 def select_sft_rows(sources, source_groups, tokenizer, template, seq_length, seed, stats, *, write):
-    """Apply the supervised-token quotas without storing token arrays."""
-    data_budget = sum(stats[group]["target_tokens"] for group in MIX)
+    """Inspect source rows without storing token arrays, optionally applying quotas."""
+    capped = stats["no_think"]["target_tokens"] is not None
+    data_budget = sum(stats[group]["target_tokens"] for group in MIX) if capped else None
     pending = set(MIX)
     written = 0
     next_log = 1_000_000
-    with closing(shuffled_rows(sources, seed)) as shuffled:
-        for index, offset, raw in shuffled:
+    with closing(shuffled_rows(sources, seed) if capped else sequential_rows(sources)) as rows:
+        for index, offset, raw in rows:
             group = source_groups[index]
             if group not in pending or not raw.strip():
                 continue
             try:
-                item, reason = encode(json.loads(raw), tokenizer, template, group, seq_length)
+                item, reason = encode(json.loads(raw), tokenizer, template, group, seq_length, filter_agent=capped)
             except (ValueError, TypeError, KeyError) as exc:
                 raise ValueError(f"{sources[index]} at byte {offset}: {exc}") from exc
             if reason:
                 skipped = stats[group]["skipped"]
                 skipped[reason] = skipped.get(reason, 0) + 1
                 continue
-            remaining = stats[group]["target_tokens"] - stats[group]["supervised_tokens"]
-            if item[2] <= remaining:
+            remaining = stats[group]["target_tokens"] - stats[group]["supervised_tokens"] if capped else None
+            if remaining is None or item[2] <= remaining:
                 write(index, offset, item)
                 record_sft_row(stats[group], item)
                 written += item[2]
                 if written >= next_log:
-                    print(f"[SFT data] {written:,}/{data_budget:,} supervised corpus tokens", flush=True)
+                    progress = f"{written:,}/{data_budget:,}" if capped else f"{written:,}"
+                    print(f"[SFT data] {progress} supervised corpus tokens", flush=True)
                     next_log = (written // 1_000_000 + 1) * 1_000_000
             if item[2] == remaining:
                 pending.remove(group)
                 if not pending:
                     break
-    exhausted = {group: stats[group]["target_tokens"] - stats[group]["supervised_tokens"] for group in sorted(pending)}
+    exhausted = ({group: stats[group]["target_tokens"] - stats[group]["supervised_tokens"] for group in sorted(pending)}
+                 if capped else {})
     for group, shortfall in exhausted.items():
         print(f"[Exhausted] {group}: {shortfall:,} supervised tokens short; "
               f"skipped={stats[group]['skipped']}", flush=True)
+    if not capped:
+        for group in MIX:
+            summary = stats[group]
+            print(f"[SFT data] {group}: {summary['rows']:,} rows, {summary['supervised_tokens']:,} supervised tokens, "
+                  f"{summary['truncated_rows']:,} truncated; skipped={summary['skipped']}", flush=True)
     if not written:
-        raise ValueError("No usable corpus rows fit the sequence length and supervised-token budget")
+        raise ValueError("No usable corpus rows found for the selected sequence length and data settings")
     return exhausted

@@ -22,6 +22,7 @@ class SftJsonlDataset(Dataset):
         self.max_length = seq_length
         self.pad_token_id = tokenizer.pad_token_id
         self.vocab_size = len(tokenizer)
+        self.filter_agent = tokens is not None
         self._handles = OrderedDict()
         self._pid = os.getpid()
 
@@ -75,7 +76,7 @@ class SftJsonlDataset(Dataset):
             self._handles[source] = handle
             handle.seek(int(offset))
             item, reason = encode(json.loads(handle.readline()), self.tokenizer, self.template,
-                                  self.groups[source], self.max_length)
+                                  self.groups[source], self.max_length, filter_agent=self.filter_agent)
             if reason:
                 raise ValueError(f"Indexed SFT row no longer usable at {path}:{offset} ({reason})")
         ids, mask = pad_sft_row(item, self.max_length, self.pad_token_id)
